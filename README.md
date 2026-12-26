@@ -66,7 +66,8 @@ the rest (`server/app/ipcam.py`):
 - Clips are converted to H.264, so H.265 cameras play everywhere. Passwords are kept with the other
   settings (and go into exports, like the Arlo and Blink ones).
 - Tests with a fake Laview camera and a fake ONVIF camera: `python server/tests/fakecam_test.py` and
-  `python server/tests/fakeonvif_test.py` (need flask, requests and ffmpeg).
+  `python server/tests/fakeonvif_test.py` (need flask, requests and ffmpeg). What the log says when an
+  Arlo stream won't open: `python server/tests/explain_stream_test.py`.
 
 ## Moving to another server
 

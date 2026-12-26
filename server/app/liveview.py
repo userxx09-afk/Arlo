@@ -19,6 +19,7 @@ log = logging.getLogger("liveview")
 MAX_SECONDS = 180        # one session at most; the page offers "Keep watching"
 IDLE_SECONDS = 5         # stop this long after the last viewer leaves
 START_SECONDS = 25       # give a sleeping camera this long to send its first picture
+EXPLAIN_AFTER_TRIES = 3  # failed tries before the log gets the stream server's own answers
 FPS = 8
 
 _sessions = {}
@@ -61,6 +62,7 @@ class Session(threading.Thread):
         self.cond = threading.Condition()
         self.proc = None
         self.opened_stream = False
+        self.url = None             # the camera's own stream (not set while following a clip)
         self.following = False      # showing a motion clip as it records (ends with the clip)
         self._stop = threading.Event()
 
@@ -130,6 +132,7 @@ class Session(threading.Thread):
         if not url:
             raise RuntimeError("Arlo didn't start a live stream. Is the camera online?")
         self.opened_stream = True
+        self.url = url
         from .capture import stream_input_args
         # Live view: look at less of the stream before the first picture (Arlo says up front
         # what's in it), and don't buffer, so the picture shows up sooner.
@@ -141,6 +144,7 @@ class Session(threading.Thread):
         log.info("%s: live view starting", self.cam.name)
         src = self._source()
         deadline = time.time() + START_SECONDS
+        tries = 0
         while not self._stop.is_set():
             remaining = max(5, int(MAX_SECONDS - (time.time() - self.started)))
             if self.following:
@@ -165,6 +169,10 @@ class Session(threading.Thread):
                     raise RuntimeError("Arlo refused the live stream (403). Give this login access "
                                        "rights to the camera and its hub in the Arlo app.")
                 raise RuntimeError(f"No picture from the camera ({last})")
+            tries += 1
+            if tries == EXPLAIN_AFTER_TRIES and self.url:
+                from .capture import explain_stream
+                threading.Thread(target=explain_stream, args=(self.cam, self.url), daemon=True).start()
             time.sleep(1.5)                 # camera still waking up; try again
 
     def _watch_viewers(self):
