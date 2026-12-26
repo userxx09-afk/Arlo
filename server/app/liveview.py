@@ -105,7 +105,8 @@ class Session(threading.Thread):
             with self.cond:
                 self.state = "error" if self.error and not self.frame_no else "ended"
                 self.cond.notify_all()
-            if self.opened_stream and not self.rec.capture.busy(self.cam.device_id):
+            # Also after following a clip: its recorder leaves the stream on while someone watches.
+            if (self.opened_stream or self.following) and not self.rec.capture.busy(self.cam.device_id):
                 try:
                     self.cam.stop_stream()
                 except Exception:
@@ -130,6 +131,10 @@ class Session(threading.Thread):
         if not url:
             raise RuntimeError("Arlo didn't start a live stream. Is the camera online?")
         self.opened_stream = True
+        return self._live_args(url)
+
+    @staticmethod
+    def _live_args(url):
         from .capture import stream_input_args
         # Live view: look at less of the stream before the first picture (Arlo says up front
         # what's in it), and don't buffer, so the picture shows up sooner.
@@ -137,10 +142,25 @@ class Session(threading.Thread):
                                          "-probesize", "256000", "-analyzeduration", "500000",
                                          "-i", url]
 
+    def _retry_source(self, src, tries):
+        """What to open after a failed try: the same stream while the camera wakes up, then a new
+        address from Arlo in case this one has expired."""
+        from .capture import FRESH_AFTER_TRIES
+        if self.following:              # the clip gave no picture: use the camera's own stream
+            if self.rec.capture.busy(self.cam.device_id):
+                return src
+            self.following = False
+            return self._source()
+        if tries % FRESH_AFTER_TRIES or self.rec.capture.busy(self.cam.device_id):
+            return src
+        url = self.rec.capture.fresh_stream(self.cam)
+        return self._live_args(url) if url else src
+
     def _run(self):
         log.info("%s: live view starting", self.cam.name)
         src = self._source()
         deadline = time.time() + START_SECONDS
+        tries = 0
         while not self._stop.is_set():
             remaining = max(5, int(MAX_SECONDS - (time.time() - self.started)))
             if self.following:
@@ -166,6 +186,8 @@ class Session(threading.Thread):
                                        "rights to the camera and its hub in the Arlo app.")
                 raise RuntimeError(f"No picture from the camera ({last})")
             time.sleep(1.5)                 # camera still waking up; try again
+            tries += 1
+            src = self._retry_source(src, tries)
 
     def _watch_viewers(self):
         proc = self.proc
@@ -206,3 +228,9 @@ def failed(cam_id):
 def viewing(cam_id):
     s = get(cam_id)
     return bool(s and s.state in ("starting", "live"))
+
+
+def showing(cam_id):
+    """True if someone is getting live pictures from this camera, so its stream works."""
+    s = get(cam_id)
+    return bool(s and s.state == "live")
