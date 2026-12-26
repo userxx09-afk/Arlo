@@ -7,6 +7,7 @@ play), make a thumbnail and save it like any other clip.
 """
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -57,6 +58,62 @@ def stream_input_args(url):
     if url.startswith("rtsps://") and _tls_verify_on():
         args += ["-tls_verify", "0"]
     return args
+
+
+_SECRETS = re.compile(r"[a-z][a-z0-9+.-]*://[^\s'\"]+|/[^\s'\"]*\?[^\s'\"]+|[\w-]{24,}", re.I)
+_SECRET_LINES = re.compile(r"(session|authorization|authenticate|cookie|location|content-base|rtp-info|token|"
+                           r"[aco]=(crypto|ice|fingerprint|control|key|in )|o=|u=|k=)", re.I)
+_EXPLAIN_EVERY = 600        # seconds between explanations for one camera
+_explained = {}
+
+
+def _reply_lines(stderr):
+    """What the stream server answered, from ffmpeg's trace output, with addresses, ids and
+    tokens left out."""
+    out, in_sdp = [], False
+    for line in stderr.splitlines():
+        text = re.sub(r"^\[[^\]]*\]\s*", "", line).strip()
+        if text.startswith("SDP:"):
+            in_sdp = True
+            text = text[4:].strip()
+        m = re.match(r"line='(.*)'$", text)
+        if m:
+            in_sdp, text = False, m.group(1)
+        elif in_sdp:
+            if not re.match(r"[a-z]=", text):
+                in_sdp = False
+                continue
+        elif not re.search(r"fail|error|invalid|timed? ?out|unsupported|could not|end of file", text, re.I):
+            continue
+        if not text or text.startswith("Reading option") or _SECRET_LINES.match(text):
+            continue
+        text = _SECRETS.sub("<hidden>", text)[:160]
+        if text not in out:
+            out.append(text)
+    return out[:40]
+
+
+def explain_stream(cam, url):
+    """Log what Arlo's stream server says for a camera whose stream won't open, and what Arlo
+    says about the camera. ffmpeg's own error is often just "Invalid data found"."""
+    now = time.time()
+    if now - _explained.get(cam.device_id, 0) < _EXPLAIN_EVERY:
+        return
+    _explained[cam.device_id] = now
+    try:
+        attrs = getattr(cam, "_attrs", None) or {}
+        mine, owner = attrs.get("userId"), (attrs.get("owner") or {}).get("ownerId")
+        log.warning("%s: stream won't open. model=%s interface=%s role=%s shared=%s state=%s battery=%s scheme=%s",
+                    cam.name, attrs.get("modelId"), attrs.get("interfaceVersion"), attrs.get("userRole"),
+                    bool(mine and owner and mine != owner), getattr(cam, "state", None),
+                    getattr(cam, "battery_level", None), url.split(":", 1)[0])
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "trace", *stream_input_args(url), "-i", url,
+                            "-t", "1", "-f", "null", "-"], capture_output=True, text=True, errors="replace",
+                           timeout=20)
+        for line in _reply_lines(r.stderr) or ["(no reply)"]:
+            log.warning("%s: stream server: %s", cam.name, line)
+    except Exception as e:
+        log.warning("%s: couldn't look into the stream: %s", cam.name, type(e).__name__)
 
 
 def _ffmpeg_record(url, out, seconds, live=None):
