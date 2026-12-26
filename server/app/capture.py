@@ -19,6 +19,7 @@ from . import config, events, garystv, liveview, notify, store
 log = logging.getLogger("capture")
 
 STREAM_READY_SECONDS = 15   # how long to keep trying to connect to a waking camera
+FRESH_AFTER_TRIES = 3       # failed tries on one stream address before asking Arlo for a new one
 MAX_CHAIN = 3               # back-to-back clips while motion keeps going
 LIVE_DIR = os.path.join(config.DATA_DIR, "live")  # clips as they record, for GarysTV's pop-up
 LIVE_KEEP_SECONDS = 300     # how long a finished clip's live copy stays
@@ -166,6 +167,24 @@ class LiveCapture:
     def open_stream(self, cam):
         return self._open_stream(cam)
 
+    def fresh_stream(self, cam):
+        """A new address from Arlo for a stream that won't open (None if Arlo won't give one).
+
+        pyaarlo keeps handing out the last address for as long as it thinks the camera is still
+        streaming. If Arlo's "idle" message never arrived, that address has expired: the server
+        hangs up ("Invalid data found when processing input") and no live view or clip works
+        until Camera Keeper restarts. So forget the old address and ask again.
+        """
+        lock, users = getattr(cam, "_lock", None), getattr(cam, "_local_users", None)
+        if lock is None or users is None:
+            return None
+        log.info("%s: the stream won't open, asking Arlo for a new address", cam.name)
+        with lock:
+            users.discard("remote")
+            users.discard("streaming")
+            cam._stream_url = None
+        return cam.get_stream()
+
     def _stop_stream(self, cam):
         # Someone is watching this camera live in BCN: leave the stream running for them.
         if liveview.viewing(cam.device_id):
@@ -268,7 +287,7 @@ class LiveCapture:
             with tempfile.TemporaryDirectory(dir=config.DATA_DIR) as tmp:
                 raw = os.path.join(tmp, "raw.mp4")
                 deadline = time.time() + STREAM_READY_SECONDS
-                ok, err = False, ""
+                ok, err, tries = False, "", 0
                 while not ok:
                     log.debug("%s: ffmpeg starting", cam.name)
                     ok, err = _ffmpeg_record(url, raw, config.CLIP_MAX_SECONDS, live)
@@ -277,6 +296,9 @@ class LiveCapture:
                     if ok or time.time() > deadline:
                         break
                     time.sleep(1.5)
+                    tries += 1
+                    if tries % FRESH_AFTER_TRIES == 0 and not liveview.showing(cam.device_id):
+                        url = self.fresh_stream(cam) or url
                 self._stop_stream(cam)
                 if not ok:
                     if "403" in err:
