@@ -1,10 +1,10 @@
 """A stream that won't open: the log says what the stream server answered, without secrets.
 Needs ffmpeg."""
-import logging, os, socket, sys, tempfile, threading, types
+import logging, os, socket, sys, tempfile, threading, time, types
 
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from app import capture
+from app import capture, liveview
 
 TOKEN = "s3cretTokenValue_0123456789abcdef"
 lines = []
@@ -61,5 +61,22 @@ n = len(lines)
 capture.explain_stream(cam(i), "rtsp://127.0.0.1:1/x")
 ok &= len(lines) == n
 print("PASS" if len(lines) == n else "FAIL", "not again for the same camera right away")
+
+# A real live view on a server that takes the connection and never answers: every try lasts until
+# ffmpeg's 10 s timeout, and the log must still get its explanation.
+capture._EXPLAIN_WAIT = 14
+lines.clear()
+url = server(lambda m, c: time.sleep(60))
+c = cam("Silent")
+c.stop_stream = lambda: None
+rec = types.SimpleNamespace(capture=types.SimpleNamespace(
+    recording_file=lambda i: None, open_stream=lambda c: url, busy=lambda i: False))
+s = liveview.start(rec, c)
+list(s.frames())
+text = "\n".join(lines)
+good = s.error and "stream won't open" in text and "> OPTIONS" in text and "no video after" in text and TOKEN not in text
+ok &= bool(good)
+print("PASS" if good else "FAIL", "live view on a silent server")
+print("  " + text.replace("\n", "\n  "))
 print("ALL OK" if ok else "SOME FAILED")
 os._exit(0 if ok else 1)

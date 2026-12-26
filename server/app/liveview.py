@@ -19,7 +19,8 @@ log = logging.getLogger("liveview")
 MAX_SECONDS = 180        # one session at most; the page offers "Keep watching"
 IDLE_SECONDS = 5         # stop this long after the last viewer leaves
 START_SECONDS = 25       # give a sleeping camera this long to send its first picture
-EXPLAIN_AFTER_TRIES = 3  # failed tries before the log gets the stream server's own answers
+EXPLAIN_AFTER_TRIES = 1  # failed tries before the log gets the stream server's own answers. A server
+                         # that never answers takes 10 s a try, so this can't wait for a third.
 FPS = 8
 
 _sessions = {}
