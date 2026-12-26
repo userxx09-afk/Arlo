@@ -64,6 +64,7 @@ _SECRETS = re.compile(r"[a-z][a-z0-9+.-]*://[^\s'\"]+|/[^\s'\"]*\?[^\s'\"]+|[\w-
 _SECRET_LINES = re.compile(r"(session|authorization|authenticate|cookie|location|content-base|rtp-info|token|"
                            r"[aco]=(crypto|ice|fingerprint|control|key|in )|o=|u=|k=)", re.I)
 _EXPLAIN_EVERY = 600        # seconds between explanations for one camera
+_EXPLAIN_WAIT = 22          # seconds the stream server gets to answer
 _explained = {}
 
 
@@ -76,6 +77,11 @@ def _reply_lines(stderr):
         if text.startswith("SDP:"):
             in_sdp = True
             text = text[4:].strip()
+        m = re.match(r"(OPTIONS|DESCRIBE|SETUP|PLAY|GET_PARAMETER|TEARDOWN) \S+ RTSP/1\.0$", text)
+        if m:                       # what ffmpeg asked: shows which question got no answer
+            in_sdp = False
+            out.append(f"> {m.group(1)}")
+            continue
         m = re.match(r"line='(.*)'$", text)
         if m:
             in_sdp, text = False, m.group(1)
@@ -107,9 +113,16 @@ def explain_stream(cam, url):
                     cam.name, attrs.get("modelId"), attrs.get("interfaceVersion"), attrs.get("userRole"),
                     bool(mine and owner and mine != owner), getattr(cam, "state", None),
                     getattr(cam, "battery_level", None), url.split(":", 1)[0])
-        r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "trace", *stream_input_args(url), "-i", url,
-                            "-t", "1", "-f", "null", "-"], capture_output=True, text=True, errors="replace",
-                           timeout=20)
+        # Wait longer than live view does, to see if the server is only slow to answer.
+        args = stream_input_args(url)
+        if "-timeout" in args:
+            args[args.index("-timeout") + 1] = str(_EXPLAIN_WAIT * 1_000_000)
+        began = time.time()
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "trace", *args, "-i", url, "-map", "0:v:0",
+                            "-c", "copy", "-t", "1", "-f", "null", "-"], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, errors="replace", timeout=_EXPLAIN_WAIT * 2)
+        log.warning("%s: stream server: %s after %.1f s", cam.name,
+                    "sent video" if r.returncode == 0 else "no video", time.time() - began)
         for line in _reply_lines(r.stderr) or ["(no reply)"]:
             log.warning("%s: stream server: %s", cam.name, line)
     except Exception as e:
