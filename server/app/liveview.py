@@ -214,3 +214,9 @@ def failed(cam_id):
 def viewing(cam_id):
     s = get(cam_id)
     return bool(s and s.state in ("starting", "live"))
+
+
+def connecting(cam_id):
+    """True while a live view is being opened and has no picture yet."""
+    s = get(cam_id)
+    return bool(s and s.state == "starting")

@@ -995,6 +995,7 @@ def _cams_full():
         out.append({k: c.get(k) for k in ("id", "name", "model", "battery", "unavailable", "motion",
                                          "capturing", "last_error", "last_motion", "last_clip", "no_live")}
                    | {"viewing": liveview.viewing(c["id"]),
+                      "connecting": liveview.connecting(c["id"]),
                       "thumb": f"/media/{r['thumb_path']}" if r and r.get("thumb_path") else None,
                       "last_key": r["key"] if r else None,
                       "last_clip_ms": r["created_ms"] if r else None})
